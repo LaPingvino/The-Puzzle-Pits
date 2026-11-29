@@ -141,15 +141,10 @@ for f in ENV.C FILE.C GFX.C LOAD.C PITS.C sdl_compat.c sdl_touch.c; do
     $cc -O2 $flags $avail -x c -c "$repo/$f" -o "$out/$f.o" 2>"$out/$f.log" || { cat "$out/$f.log" >&2; exit 1; }
 done
 $cc -O2 -fobjc-arc $avail -c "$repo/packaging/ios/os_version.m" -o "$out/os_version.o"
-# ld64 reads this SDK's .tbd stubs (which also list the simulator's
-# archs) as a simulator's and says so for each: true for them, not for
-# armv7, so those lines are left out
 $cc -fuse-ld="$bin/ld" -o "$out/PuzzlePits" "$out"/*.o "$sdl/lib/SDL_uikit_main.o" "$sdl/lib/libSDL2.a" \
     -framework AudioToolbox -framework AVFoundation -framework CoreAudio -framework CoreGraphics \
     -framework CoreMotion -framework Foundation -framework GameController -framework OpenGLES \
-    -framework QuartzCore -framework UIKit -liconv -lm -dead_strip \
-    2>&1 | grep -v "built for iOS Simulator" >&2 || true
-[ -x "$out/PuzzlePits" ] || { echo "linking failed" >&2; exit 1; }
+    -framework QuartzCore -framework UIKit -liconv -lm -dead_strip
 
 # ---- the app: the program, its data, Info.plist, the icons; fake-signed
 app=$out/Payload/PuzzlePits.app
@@ -167,5 +162,8 @@ printf 'APPL????' > "$app/PkgInfo"
 mkdir -p "$repo/dist"
 ipa=$repo/dist/puzzle-pits-$version-ios-armv7.ipa
 rm -f "$ipa"
+# readable by all, whatever the umask here: installed into /Applications
+# the app belongs to root and runs as mobile
+chmod -R u=rwX,go=rX "$out/Payload"
 (cd "$out" && zip -qr -X "$ipa" Payload)
 echo "$ipa"
