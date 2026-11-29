@@ -65,7 +65,12 @@ jobs:
           path: dist/*
 
   macos:
-    runs-on: macos-latest
+    strategy:
+      matrix:
+        include:
+          - { runner: macos-latest, arch: arm64 }
+          - { runner: macos-15-intel, arch: x86_64 }
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
@@ -75,7 +80,7 @@ jobs:
       - run: zig build -Doptimize=ReleaseSafe -Dsdl-prefix=$(brew --prefix sdl2)
       - name: Package
         run: |
-          name=puzzle-pits-${GITHUB_REF_NAME#v}-macos-arm64
+          name=puzzle-pits-${GITHUB_REF_NAME#v}-macos-${{ matrix.arch }}
           mkdir -p $name dist
           cp zig-out/bin/puzzle-pits $name/
           cp -r PITS95/* README.md LICENSE $name/
@@ -86,7 +91,7 @@ jobs:
           ditto -c -k --keepParent $name dist/$name.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: macos
+          name: macos-${{ matrix.arch }}
           path: dist/*
 
   ios:
@@ -169,6 +174,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          # the game's builds only, not the Pages site's artifact.tar
+          pattern: '{linux,windows,macos-*,ios}'
           merge-multiple: true
       # the level editor as one file, to use offline; Play opens the game online
       - run: node tools/build-editor.mjs dist/puzzle-pits-editor.html https://lapingvino.github.io/The-Puzzle-Pits/
