@@ -4,6 +4,8 @@ const std = @import("std");
 // zig build run            play (from PITS95, where the game's data is)
 // zig build download-data  the game's data from archive.org into PITS95
 // zig build -Dsdl=false    without SDL2: compiles, shows and plays nothing
+// zig build -Dtouch=true   the game with the iOS build's touch controls (the mouse as a finger), to try them
+// zig build ios            the game for iOS (armv7, iOS 8+) as dist/*.ipa (packaging/ios/build.sh)
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -11,6 +13,7 @@ pub fn build(b: *std.Build) void {
     // an SDL2 not installed for the system: a folder with include/ and lib/
     // (for Windows, the x86_64-w64-mingw32 folder of SDL2's mingw package)
     const sdl_prefix = b.option([]const u8, "sdl-prefix", "Where SDL2's include and lib folders are");
+    const touch = b.option(bool, "touch", "The touch controls of the iOS build, with the mouse (default false)") orelse false;
 
     const sources = [_][]const u8{
         "ENV.C", "FILE.C", "GFX.C", "LOAD.C", // SETMODE.C is DOS's (Watcom asm), unused
@@ -37,7 +40,13 @@ pub fn build(b: *std.Build) void {
         mod.addCSourceFiles(.{ .files = &sources, .flags = flags, .language = .c }); // .C is C here
         mod.addCSourceFile(.{ .file = b.path(e[1]), .flags = flags, .language = .c });
         if (use_sdl) { // sdl_compat.c plays the sounds DIG.C and DMA.C sent to a Sound Blaster (stubbed in minimal_dos_replacement.c)
-            mod.addCSourceFile(.{ .file = b.path("sdl_compat.c"), .flags = flags });
+            if (touch and std.mem.eql(u8, e[1], "PITS.C")) { // the game's, not the demo's
+                const tflags = b.allocator.dupe([]const u8, flags) catch @panic("OOM");
+                const all = std.mem.concat(b.allocator, []const u8, &.{ tflags, &.{"-DPITS_TOUCH"} }) catch @panic("OOM");
+                mod.addCSourceFiles(.{ .files = &.{ "sdl_compat.c", "sdl_touch.c" }, .flags = all });
+            } else {
+                mod.addCSourceFile(.{ .file = b.path("sdl_compat.c"), .flags = flags });
+            }
             if (sdl_prefix) |p| {
                 mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ p, "include" }) });
                 mod.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ p, "lib" }) });
@@ -82,6 +91,12 @@ pub fn build(b: *std.Build) void {
     web.setCwd(b.path("."));
     const install_web = b.addInstallDirectory(.{ .source_dir = page.dirname(), .install_dir = .prefix, .install_subdir = "web" });
     b.step("web", "The game for a browser, in zig-out/web").dependOn(&install_web.step);
+
+    // zig build ios: Zig cannot target 32-bit iOS, so a script drives the
+    // iOS toolchain's clang and ld64 (it fetches them the first time)
+    const ios = b.addSystemCommand(&.{ "sh", "packaging/ios/build.sh" });
+    ios.setCwd(b.path("."));
+    b.step("ios", "The game for iOS (armv7, iOS 8+), in dist").dependOn(&ios.step);
 
     const download = b.addSystemCommand(&.{ "sh", "-c", "curl -L -o pits95.zip https://archive.org/download/puzzle-pits/pits95.zip && unzip -o pits95.zip" });
     b.step("download-data", "Download the game's data from archive.org").dependOn(&download.step);

@@ -1,7 +1,7 @@
 name: Build
 
-# Every push to master builds the game for Linux, Windows, macOS and the
-# web, and puts the web version on GitHub Pages; a v* tag also makes a
+# Every push to master builds the game for Linux, Windows, macOS, iOS and
+# the web, and puts the web version on GitHub Pages; a v* tag also makes a
 # release of the others, each with the game's data, to play.
 on:
   push:
@@ -89,6 +89,39 @@ jobs:
           name: macos
           path: dist/*
 
+  ios:
+    # for a jailbroken iPhone or iPad (armv7, iOS 8 and newer: an iPad 2
+    # and up), fake-signed with ldid. Zig cannot target 32-bit iOS, so
+    # packaging/ios/build.sh drives the Theos project's Linux iOS toolchain
+    # (clang, ld64, ldid; built on Ubuntu 24.04, so it needs its glibc), the
+    # iPhoneOS 11.2 SDK and SDL 2.0.22, each fetched at a pinned version and
+    # kept in the cache with the SDL built from them
+    runs-on: ubuntu-24.04
+    env:
+      IOS_TOOLCHAIN: /home/runner/.ios-toolchain
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the build number counts the commits
+      - uses: actions/cache@v4
+        with:
+          path: /home/runner/.ios-toolchain
+          key: ios-toolchain-${{ hashFiles('packaging/ios/build.sh') }}
+      - run: VERSION=${GITHUB_REF_NAME#v} sh packaging/ios/build.sh
+      - name: Check
+        run: |
+          app=zig-out/ios/Payload/PuzzlePits.app/PuzzlePits
+          bin=$IOS_TOOLCHAIN/linux/iphone/bin
+          $bin/llvm-objdump --macho --private-headers $app | tee $RUNNER_TEMP/headers.txt | sed -n 1,4p
+          grep -q "ARM *V7 .*EXECUTE" $RUNNER_TEMP/headers.txt
+          grep -A3 LC_VERSION_MIN_IPHONEOS $RUNNER_TEMP/headers.txt | grep -q "version 8.0"
+          $bin/llvm-objdump --macho --dylibs-used $app
+          $bin/ldid -h $app | grep -q "Hash choices=sha1"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios
+          path: dist/*
+
   web:
     # the game for a browser, with Emscripten
     runs-on: ubuntu-latest
@@ -129,7 +162,7 @@ jobs:
 
   release:
     if: github.ref_type == 'tag'
-    needs: [linux, windows, macos]
+    needs: [linux, windows, macos, ios]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

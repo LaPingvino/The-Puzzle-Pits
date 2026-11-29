@@ -56,6 +56,8 @@ zig build -Dtarget=x86_64-windows-gnu -Dsdl-prefix=SDL2-…/x86_64-w64-mingw32
 
 `zig build -Dsdl=false` builds without SDL2; it compiles, but shows and plays nothing.
 
+`zig build ios` (or `sh packaging/ios/build.sh`) builds it for a jailbroken iPhone or iPad, armv7 with iOS 8 or newer (an iPad 2 and up), as `dist/puzzle-pits-…-ios-armv7.ipa`, fake-signed with ldid: install it with AppSync Unified, Filza or similar. Zig cannot target 32-bit iOS, so the script drives the [Theos](https://theos.dev) project's Linux iOS toolchain itself; the first run fetches it, the iPhoneOS 11.2 SDK and SDL 2.0.22 (the last SDL2 for iOS 8) into a folder `.ios-toolchain` beside the repository (or `IOS_TOOLCHAIN`). On iOS the game sits beside an on-screen d-pad like the web page's, with Keyboard and Cancel buttons; `zig build -Dtouch=true` builds the desktop game with those controls, the mouse as a finger, to try them.
+
 ## How the port works
 
 The game's own code is kept as it was. The parts of DOS it relied on are replaced:
@@ -70,4 +72,5 @@ To test without a window, run the game with `SDL_VIDEODRIVER=offscreen` from PIT
 - `PITS_KEYS="13000:Return,15000:Right,16000:@60;40,16500:Click"` presses keys at those times (milliseconds), moves the mouse and clicks.
 - `PITS_QUIT_AFTER=20000` makes the game quit by itself after that many milliseconds.
 - `PITS_SHOT=screen.ppm` writes what's on screen when the game ends.
+- In `PITS_KEYS`, `%x;y` puts a finger on the window at x, y for the touch controls (`-Dtouch=true`), and `PITS_WINDOW_SHOT=window.ppm` writes the whole window, controls and all.
 - In `PITS_KEYS`, `'text` types text as the web page's phone keyboard does (`\b` is Backspace), e.g. `PITS_KEYS="3000:Return,5000:Return,7500:'abc\bd"`. Without a display, `SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy` runs the game unseen.

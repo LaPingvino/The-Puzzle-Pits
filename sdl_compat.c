@@ -11,6 +11,19 @@
 #include <unistd.h>
 #endif
 
+// PITS_TOUCH: the game in a touch screen's own controls (sdl_touch.c): on
+// iOS, or in a desktop build made with -Dtouch=true to try them
+#if defined(__IPHONEOS__) && !defined(PITS_TOUCH)
+#define PITS_TOUCH 1
+#endif
+#ifdef PITS_TOUCH
+void touch_init(void);
+void touch_layout(int w, int h, SDL_Rect *game);
+void touch_draw(SDL_Renderer *r);
+int touch_event(const SDL_Event *e);
+void touch_tick(void);
+#endif
+
 // Global SDL variables
 SDL_Window *sdl_window = NULL;
 SDL_Renderer *sdl_renderer = NULL;
@@ -81,6 +94,31 @@ extern int16_t button1, button2; // WORD: 16 bits, as the DOS compiler's int
 extern int16_t mx, my;
 extern char inkey;
 
+// pointer_at puts the mouse at x, y (the game's pixels), as a finger on the
+// game does (sdl_touch.c), its left button down (1), up (0) or as it was (-1)
+void pointer_at(int x, int y, int button) {
+    mouse_x = x;
+    mouse_y = y;
+    mouse_moved = 1;
+    if (button >= 0) {
+        mouse_buttons = button ? mouse_buttons | 1 : mouse_buttons & ~1;
+        button1 = button ? 1 : 0;
+    }
+}
+
+// in the background (iOS) nothing may be drawn: the system ends an app
+// that draws there
+static int backgrounded;
+static int app_events(void *userdata, SDL_Event *e) {
+    (void)userdata;
+    if (e->type == SDL_APP_WILLENTERBACKGROUND) {
+        backgrounded = 1;
+    } else if (e->type == SDL_APP_DIDENTERFOREGROUND) {
+        backgrounded = 0;
+    }
+    return 1;
+}
+
 // farmalloc and farfree are macros for malloc and free (sdl_compat.h):
 // functions here would define malloc and free themselves, calling
 // themselves for ever
@@ -116,6 +154,7 @@ int init_sdl_compat(void) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return -1;
     }
+    SDL_AddEventWatch(app_events, NULL);
     {
         FILE *here = fopen("TITLE.DAT", "rb"); // started in the game's folder
         if (here) {
@@ -128,16 +167,28 @@ int init_sdl_compat(void) {
     // the 320x200 screen three times as big, in a window that can be
     // resized (or made full screen with F11 or Alt+Enter)
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0"); // sharp pixels
+#ifdef PITS_TOUCH
+    // fingers are taken as fingers (sdl_touch.c): one on the d-pad must not
+    // also be a click on the game; on its side, the d-pad beside the game
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+#endif
     sdl_window = SDL_CreateWindow(
         "The Puzzle Pits",
         SDL_WINDOWPOS_CENTERED,
         SDL_WINDOWPOS_CENTERED,
 #ifdef __EMSCRIPTEN__
         320, 200, // the page scales the canvas, by whole numbers (shell.html)
+#elif defined(PITS_TOUCH)
+        1024, 768, // an iPad on its side (on iOS the whole screen, whatever is asked)
 #else
         960, 600,
 #endif
+#ifdef __IPHONEOS__
+        SDL_WINDOW_SHOWN | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS // no status bar
+#else
         SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE
+#endif
     );
     
     if (!sdl_window) {
@@ -152,8 +203,14 @@ int init_sdl_compat(void) {
     }
     // drawn at 320x200 whatever the window's size, and the mouse's
     // position told in those pixels
+#ifdef PITS_TOUCH
+    // the game beside the controls: placed and scaled in present (touch_layout)
+    touch_init();
+    SDL_StopTextInput(); // the system keyboard when asked for (on a desktop SDL starts it)
+#else
     SDL_RenderSetLogicalSize(sdl_renderer, 320, 200);
-#ifndef __EMSCRIPTEN__
+#endif
+#if !defined(__EMSCRIPTEN__) && !defined(PITS_TOUCH)
     SDL_RenderSetIntegerScale(sdl_renderer, SDL_TRUE); // even pixels: whole multiples, a border round them
 #endif
     // (the web page sizes the canvas itself — whole multiples where they fit, as large as fits on a phone —
@@ -232,9 +289,9 @@ void cls(char *screen) {
     memset(screen, 0, 320 * 200);
 }
 
-// present shows video memory (physical) in the window, in the current
-// palette, as the VGA card did all the time
-static void present(void) {
+// draw puts video memory (physical) in the window, in the current palette,
+// as the VGA card did all the time; present shows it
+static void draw(void) {
     uint8_t *pixels;
     int pitch;
     SDL_LockTexture(sdl_texture, NULL, (void**)&pixels, &pitch);
@@ -246,8 +303,25 @@ static void present(void) {
         }
     }
     SDL_UnlockTexture(sdl_texture);
+    SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 0xff);
     SDL_RenderClear(sdl_renderer);
+#ifdef PITS_TOUCH
+    int w, h;
+    SDL_Rect game;
+    SDL_GetRendererOutputSize(sdl_renderer, &w, &h);
+    touch_layout(w, h, &game);
+    SDL_RenderCopy(sdl_renderer, sdl_texture, NULL, &game);
+    touch_draw(sdl_renderer);
+#else
     SDL_RenderCopy(sdl_renderer, sdl_texture, NULL, NULL);
+#endif
+}
+
+static void present(void) {
+    if (backgrounded) {
+        return;
+    }
+    draw();
     SDL_RenderPresent(sdl_renderer);
 }
 
@@ -264,6 +338,21 @@ static void shoot(void) {
             }
             fclose(f);
         }
+    }
+    // PITS_WINDOW_SHOT: the whole window, the touch controls with the game
+    const char *wshot = getenv("PITS_WINDOW_SHOT");
+    if (wshot && sdl_renderer && sdl_texture) {
+        int w, h;
+        SDL_GetRendererOutputSize(sdl_renderer, &w, &h);
+        uint8_t *px = malloc((size_t)w * h * 3);
+        draw();
+        FILE *f = fopen(wshot, "wb");
+        if (px && f && SDL_RenderReadPixels(sdl_renderer, NULL, SDL_PIXELFORMAT_RGB24, px, w * 3) == 0) {
+            fprintf(f, "P6 %d %d 255\n", w, h);
+            fwrite(px, 3, (size_t)w * h, f);
+        }
+        if (f) fclose(f);
+        free(px);
     }
 }
 
@@ -412,16 +501,25 @@ void pits_key(int key, int down) {
 // times a second, and waits for them to be let go); "@x;y" moves the mouse
 // to x, y (the game's pixels) and "Click" holds its left button; "'text"
 // types text as the page's phone keyboard does (pits_type; \b in it is
-// Backspace).
+// Backspace); "%x;y" puts a finger on the window at x, y (its pixels: the
+// touch controls, sdl_touch.c) and lifts it after the same 250 ms.
 static void scripted_keys(void) {
     static const char *next;
     static int started;
     static SDL_Keycode held;
     static uint32_t release;
+    static float fx, fy; // a finger's place, 0..1 of the window
     if (held && SDL_GetTicks() >= release) {
         if (held == SDLK_UNKNOWN - 1) { // a click
             mouse_buttons &= ~1;
             button1 = 0;
+        } else if (held == SDLK_UNKNOWN - 2) { // a finger
+            SDL_Event e = {0};
+            e.type = SDL_FINGERUP;
+            e.tfinger.fingerId = 99;
+            e.tfinger.x = fx;
+            e.tfinger.y = fy;
+            SDL_PushEvent(&e);
         } else {
             key_event(held, 0, 0);
         }
@@ -451,6 +549,22 @@ static void scripted_keys(void) {
             mouse_moved = 1;
             continue;
         }
+        if (name[0] == '%') { // %x;y: a finger on the window
+            int x = 0, y = 0, w = 1, h = 1;
+            sscanf(name + 1, "%d;%d", &x, &y);
+            SDL_GetRendererOutputSize(sdl_renderer, &w, &h);
+            fx = (float)x / w;
+            fy = (float)y / h;
+            SDL_Event e = {0};
+            e.type = SDL_FINGERDOWN;
+            e.tfinger.fingerId = 99;
+            e.tfinger.x = fx;
+            e.tfinger.y = fy;
+            SDL_PushEvent(&e);
+            held = SDLK_UNKNOWN - 2;
+            release = SDL_GetTicks() + 250;
+            return;
+        }
         if (name[0] == '\'') { // 'text: typed through pits_type
             for (const char *c = name + 1; *c; c++) {
                 if (c[0] == '\\' && c[1] == 'b') {
@@ -478,6 +592,9 @@ static void scripted_keys(void) {
 static void process_sdl_events(void) {
     refresh();
     scripted_keys();
+#ifdef PITS_TOUCH
+    touch_tick();
+#endif
     static long quit_after = -1; // PITS_QUIT_AFTER=ms: write PITS_SHOT and quit then
     if (quit_after < 0) {
         const char *q = getenv("PITS_QUIT_AFTER");
@@ -497,6 +614,29 @@ static void process_sdl_events(void) {
             int full = SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_FULLSCREEN_DESKTOP;
             SDL_SetWindowFullscreen(sdl_window, full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
             continue;
+        }
+#endif
+#ifdef PITS_TOUCH
+        if (touch_event(&sdl_event)) {
+            continue;
+        }
+        // the system keyboard (Keyboard, or the game reading text): its
+        // characters as the web page's phone keyboard sends them
+        // (pits_type); it also sends each as a key, left out here so none
+        // comes twice (Return, Backspace and the arrows stay keys)
+        if (SDL_IsTextInputActive()) {
+            if (sdl_event.type == SDL_TEXTINPUT) {
+                for (const char *c = sdl_event.text.text; *c; c++) {
+                    if (*c >= 32 && *c <= 126) {
+                        pits_type(*c);
+                    }
+                }
+                continue;
+            }
+            if ((sdl_event.type == SDL_KEYDOWN || sdl_event.type == SDL_KEYUP) &&
+                ((sym >= 32 && sym <= 126) || sym == SDLK_LSHIFT || sym == SDLK_RSHIFT)) {
+                continue;
+            }
         }
 #endif
         if (sdl_event.type == SDL_KEYDOWN || sdl_event.type == SDL_KEYUP) {
@@ -553,6 +693,9 @@ uint16_t readmbutton(void) {
 void warpmouse(int x, int y) {
     mouse_x = x;
     mouse_y = y;
+#ifdef PITS_TOUCH
+    return; // no system pointer to move along (a finger; the mouse in a desktop try)
+#endif
     if (sdl_window && (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_INPUT_FOCUS)) {
         int wx, wy;
         SDL_RenderLogicalToWindow(sdl_renderer, (float)x, (float)y, &wx, &wy);

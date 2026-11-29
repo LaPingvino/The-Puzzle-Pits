@@ -37,4 +37,5 @@ Thumbs.db
 *.temp
 *.bak
 zig-out/
+dist/
 /editor.html
